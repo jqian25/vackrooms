@@ -8,11 +8,12 @@ export class Encounters {
   private escapeGrace = 0;
   private enabled = true;
 
-  constructor(seed: number, navigation: EntityNavigation) {
-    this.stalkers = [
-      new Stalker(seed, navigation),
-      new Stalker(seed ^ 0x70797261, navigation, 45),
-    ];
+  constructor(seed: number, navigation: EntityNavigation, count = 2) {
+    this.stalkers = Array.from({ length: Math.max(2, count) }, (_, index) => {
+      if (index === 0) return new Stalker(seed, navigation);
+      if (index === 1) return new Stalker(seed ^ 0x70797261, navigation, 45);
+      return new Stalker(seed ^ (index * 0x9e3779b9), navigation, 18 + index * 10);
+    });
   }
   get attacker() {
     return this.stalkers.find((stalker) => stalker.attacking);

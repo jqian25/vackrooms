@@ -23,6 +23,7 @@ import { RemotePlayers, type RemoteBody } from "./remote-players";
 import { crushEnvelope, DEATH_HOLD } from "./encounter-effects";
 import { fightLost, fightWon, hitFight, startFight, stepFight, type Fight } from "./fight";
 import { ComputerScreens } from "./computer-screens";
+import { keyHits, keySpot, monsterCount } from "./level-key";
 import {
   insideStairRoom,
   stepVirus,
@@ -155,6 +156,10 @@ export class BackroomsEngine {
   private depth = 0;
   private viruses: { body: VirusBody; mesh: THREE.Group }[] = [];
   private enteringRoom = false;
+  private keyTaken = false;
+  private roomBlocked = false;
+  private keyAt = { x: 0, z: 0 };
+  private keyMesh: THREE.Group | null = null;
   private stress = 0;
   private tapeBurst = 0;
   private tapeOverlay: TapeOverlay | null = null;
@@ -553,7 +558,7 @@ export class BackroomsEngine {
     this.callbacks.play();
     if (!this.toldStart) {
       this.toldStart = true;
-      this.callbacks.message("往前走。矮墙要跳。左边的墙走近才会变成门，点进入到下一层。");
+      this.callbacks.message("往前走。矮墙要跳。地图里有一把发光的钥匙，拿到就进入下一层。");
     }
     void this.audio
       .start()
@@ -768,6 +773,7 @@ export class BackroomsEngine {
     this.lastLights = -10;
     this.lastScreens = -1;
     this.syncViruses();
+    this.syncLevel();
   }
   private stream() {
     const cx = Math.floor(this.position.x / SPAN),
@@ -1096,13 +1102,102 @@ export class BackroomsEngine {
     for (const section of this.sections.values())
       for (const exit of section.stairExits)
         if (insideStairRoom(exit, this.position.x, this.position.y, this.position.z)) {
-          this.enteringRoom = true;
-          this.depth++;
-          this.rebuildWorld();
-          this.callbacks.message(`你进入了第 ${this.depth + 1} 层。`);
-          this.enteringRoom = false;
+          if (!this.keyTaken) {
+            if (!this.roomBlocked) {
+              this.roomBlocked = true;
+              this.callbacks.message("还没有钥匙。钥匙在这一层，很好找。");
+            }
+            return;
+          }
+          this.advanceLevel();
           return;
         }
+    this.roomBlocked = false;
+  }
+  private advanceLevel() {
+    if (this.enteringRoom) return;
+    this.enteringRoom = true;
+    this.depth++;
+    this.keyTaken = false;
+    this.roomBlocked = false;
+    this.rebuildWorld();
+    this.callbacks.message(`你进入了第 ${this.depth + 1} 层。这一层怪物更多。`);
+    this.enteringRoom = false;
+  }
+  private syncLevel() {
+    const count = monsterCount(this.seed, this.depth);
+    if (this.encounters.stalkers.length !== count) {
+      this.encounters = new Encounters(this.seed, this.navigation, count);
+      this.encounters.setEnabled(this.settings.entities);
+    }
+    while (this.entities.length < count) {
+      const variant = this.entities.length % 2 ? "pyramid" : "stalker";
+      const entity = new EntityModel(this.entityMaterial, variant, 0, null);
+      entity.visible = false;
+      this.scene.add(entity);
+      this.entities.push(entity);
+      this.entityShadowBounds.push(new THREE.Sphere(new THREE.Vector3(), 2.2));
+    }
+    while (this.entities.length > count) {
+      const entity = this.entities.pop()!;
+      entity.removeFromParent();
+      this.disposeEntity(entity);
+      this.entityShadowBounds.pop();
+    }
+    this.keyAt = keySpot(this.seed, this.depth, this.generationVersion);
+    if (this.keyMesh) {
+      this.keyMesh.removeFromParent();
+      this.keyMesh.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.geometry.dispose();
+          (object.material as THREE.Material).dispose();
+        }
+      });
+      this.keyMesh = null;
+    }
+    if (this.keyTaken) return;
+    const group = new THREE.Group();
+    const gold = new THREE.MeshStandardMaterial({
+      color: "#6a3e08",
+      emissive: "#ffb000",
+      emissiveIntensity: 1.15,
+      roughness: 0.35,
+      metalness: 0.4,
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.12, 12, 24), gold);
+    ring.position.y = 1.15;
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.15, 0.18), gold);
+    shaft.position.y = 0.42;
+    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.16, 0.16), gold);
+    tooth.position.set(0.22, 0.02, 0);
+    const tooth2 = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.16, 0.16), gold);
+    tooth2.position.set(0.16, 0.28, 0);
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.55, 2.9, 14, 1, true),
+      new THREE.MeshBasicMaterial({ color: "#fff6c8", transparent: true, opacity: 0.55, depthWrite: false }),
+    );
+    beam.position.y = 1.55;
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(0.55, 0.78, 28),
+      new THREE.MeshBasicMaterial({ color: "#3a2408", side: THREE.DoubleSide }),
+    );
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = 0.03;
+    const light = new THREE.PointLight("#ffd27a", 18, 16, 1.4);
+    light.position.y = 1.4;
+    group.add(ring, shaft, tooth, tooth2, beam, halo, light);
+    group.position.set(this.keyAt.x, 0.15, this.keyAt.z);
+    this.scene.add(group);
+    this.keyMesh = group;
+  }
+  private updateKey(dt: number) {
+    if (!this.keyMesh || this.keyTaken || this.deathHold > 0) return;
+    this.keyMesh.rotation.y += dt * 1.6;
+    this.keyMesh.position.y = 0.15 + Math.sin(this.elapsed * 2.4) * 0.08;
+    if (!keyHits(this.position, this.keyAt)) return;
+    this.keyTaken = true;
+    this.keyMesh.visible = false;
+    this.advanceLevel();
   }
   private rebuildWorld() {
     for (const virus of this.viruses) virus.mesh.removeFromParent();
@@ -1115,6 +1210,8 @@ export class BackroomsEngine {
     this.motor?.clearSections();
     this.position.set(CELL * 2.5, 1.66, CELL * 4.5);
     this.motor?.teleport(this.position);
+    this.keyTaken = false;
+    this.roomBlocked = false;
     for (const entity of this.entities) entity.visible = false;
     this.encounters.reset();
     this.threat = 0;
@@ -1123,6 +1220,7 @@ export class BackroomsEngine {
     this.stream();
     this.updateLights();
     this.syncViruses();
+    this.syncLevel();
   }
   private respawn() {
     const online = this.role !== "off";
@@ -1143,8 +1241,10 @@ export class BackroomsEngine {
     this.motor?.clearStaticBoxes();
     this.rebuildWorld();
     this.mountGoalColliders();
-    this.encounters = new Encounters(this.seed, this.navigation);
+    this.encounters = new Encounters(this.seed, this.navigation, monsterCount(this.seed, this.depth));
     this.encounters.setEnabled(this.settings.entities);
+    this.keyTaken = false;
+    this.syncLevel();
     this.yaw = -0.13;
     this.pitch = -0.025;
     this.camera.position.copy(this.position);
@@ -1247,6 +1347,7 @@ export class BackroomsEngine {
   private dressEntities() {
     this.entities.forEach((entity, i) => {
       const stalker = this.encounters.stalkers[i];
+      if (!stalker) return;
       const seed = entityBodySeed(this.seed, i, stalker.appearances + (stalker.present ? 0 : 1));
       const grown = stalker.extraHeads;
       if (entity.sculpted && entity.seed === seed && entity.extraHeads === grown) return;
@@ -1311,6 +1412,10 @@ export class BackroomsEngine {
     let proximity = 0;
     this.entities.forEach((entity, i) => {
       const stalker = this.encounters.stalkers[i];
+      if (!stalker) {
+        entity.visible = false;
+        return;
+      }
       entity.visible = stalker.present;
       stalker.renderPosition(entity.position);
       entity.rotation.y = stalker.renderHeading;
@@ -1507,6 +1612,7 @@ export class BackroomsEngine {
             this.alterUnseen();
           }
           this.updateViruses(dt);
+          this.updateKey(dt);
           this.enterStairRoom();
         }
         if (this.fight) this.fightCamera(dt);
@@ -1683,6 +1789,8 @@ export class BackroomsEngine {
     this.motor?.dispose();
     for (const virus of this.viruses ?? []) virus.mesh.removeFromParent();
     this.viruses = [];
+    this.keyMesh?.removeFromParent();
+    this.keyMesh = null;
     for (const s of this.sections.values()) s.dispose();
     for (const entity of this.entities) this.disposeEntity(entity);
     this.people?.dispose(this.scene);
