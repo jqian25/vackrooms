@@ -21,6 +21,7 @@ import { LevelGoal } from "./goal";
 import { SlitFace } from "./slit-face";
 import { RemotePlayers, type RemoteBody } from "./remote-players";
 import { crushEnvelope, DEATH_HOLD } from "./encounter-effects";
+import { fightLost, fightWon, hitFight, startFight, stepFight, type Fight } from "./fight";
 import { ComputerScreens } from "./computer-screens";
 import { computerFocus, type ComputerStation } from "./computers";
 import { ShadowCache } from "./shadow-cache";
@@ -52,6 +53,9 @@ export interface GameStats {
   encounter?: string;
   attacking?: boolean;
   canEscape?: boolean;
+  fighting?: boolean;
+  fightLeft?: number;
+  fightHp?: number;
 }
 interface Callbacks {
   ready: (backend: string) => void;
@@ -120,6 +124,8 @@ export class BackroomsEngine {
   private threat = 0;
   private deathHold = 0;
   private respawnFade = 0;
+  private fight: Fight | null = null;
+  private fightKnock = 0;
   private preview: "attack" | "stalk" | "pyramid" | "pair" | null = null;
   private flashlight = new THREE.SpotLight("#e5e0b0", 0, 23, 0.46, 0.7, 1.8);
   private keys = new Set<string>();
@@ -379,8 +385,10 @@ export class BackroomsEngine {
           ].includes(e.code)
         )
           e.preventDefault();
-        if (e.code === "Space" && !e.repeat && !this.keys.has(e.code))
-          this.jump();
+        if (e.code === "Space" && !e.repeat && !this.keys.has(e.code)) {
+          if (this.fight) this.hit();
+          else this.jump();
+        }
         this.keys.add(e.code);
         if (e.code === "KeyF" && !e.repeat) this.toggleFlashlight();
         if (e.code === "Escape") this.pause();
@@ -426,6 +434,16 @@ export class BackroomsEngine {
       "blur",
       () => {
         if (this.active && !this.focusedComputer) this.pause();
+      },
+      { signal },
+    );
+    this.renderer!.canvas.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (this.fight && this.active) {
+          e.preventDefault();
+          this.hit();
+        }
       },
       { signal },
     );
@@ -619,7 +637,17 @@ export class BackroomsEngine {
     this.touchMove = { x, y };
   }
   jump() {
+    if (this.fight) {
+      this.hit();
+      return;
+    }
     if (this.active && !this.focusedComputer && this.encounters.attacker?.phase !== "dead") this.motor?.jump();
+  }
+  hit() {
+    if (!this.active || !this.fight) return;
+    if (!hitFight(this.fight)) return;
+    this.fightKnock = 0.28;
+    if (fightWon(this.fight)) this.finishFight(true);
   }
   noclip(held: boolean) {
     if (held) this.keys.add("KeyE");
@@ -1172,13 +1200,18 @@ export class BackroomsEngine {
     if (this.encounters.stalkers.some((stalker, index) => stalker.extraHeads > (headsBefore[index] ?? 0)))
       this.callbacks.message("它们互相咬掉了头。现在头更多，也更快了。");
     this.dressEntities();
-    const attack = crushEnvelope(this.encounters.attackTime, this.settings.reducedMotion);
+    const attack = crushEnvelope(this.fight ? 0 : this.encounters.attackTime, this.settings.reducedMotion);
     let proximity = 0;
     this.entities.forEach((entity, i) => {
       const stalker = this.encounters.stalkers[i];
       entity.visible = stalker.present;
       stalker.renderPosition(entity.position);
       entity.rotation.y = stalker.renderHeading;
+      entity.rotation.z = this.fight && this.fightKnock > 0 ? this.fightKnock * 1.4 : 0;
+      if (this.fight && this.fightKnock > 0) {
+        entity.position.x += Math.sin(this.yaw) * this.fightKnock;
+        entity.position.z += Math.cos(this.yaw) * this.fightKnock;
+      }
       const distance = groundDistance(this.position, stalker.position);
       const clear = stalker.present && this.navigation.sight(
         this.position, { x: stalker.position.x, y: 1.5, z: stalker.position.z },
@@ -1201,6 +1234,11 @@ export class BackroomsEngine {
     });
     this.threat += (proximity - this.threat) * Math.min(1, dt * 4);
     this.stress = Math.max(this.stress, this.threat * 0.75);
+    if ((this.encounters.attacking && !wasAttacking) || guestCaught) this.beginFight();
+    if (this.fight) {
+      stepFight(this.fight, dt);
+      if (fightLost(this.fight)) this.finishFight(false);
+    }
     if (this.encounters.attacking && !wasAttacking) {
       this.keys.clear();
       this.motor?.clearJumpInput();
@@ -1223,13 +1261,53 @@ export class BackroomsEngine {
     if (this.slitFace.blackout > 0) this.lastLights = -1;
     this.audio.entityThreat(this.threat, this.encounters.attacking ? 0.25 + attack.squeeze * 0.75 : 0,
       this.encounters.attacking ? this.encounters.attackTime : this.seconds, attack.blackout);
-    if (caught || guestCaught) {
+    if (caught && !this.fight) {
       this.deathHold = DEATH_HOLD;
       this.callbacks.message("You died. Signal lost.");
     }
   }
+  private beginFight() {
+    if (this.fight || this.deathHold > 0) return;
+    this.fight = startFight();
+    this.fightKnock = 0;
+    this.keys.clear();
+    this.motor?.clearJumpInput();
+    this.touchMove = this.padMove = { x: 0, y: 0 };
+    if (this.controls) this.controls.enabled = false;
+    this.callbacks.message("它抓住了你。12 秒内连打，打死它就能重生。");
+  }
+  private finishFight(won: boolean) {
+    this.fight = null;
+    this.fightKnock = 0;
+    if (won) {
+      for (const stalker of this.encounters.stalkers) stalker.slay();
+      this.encounters.reset();
+      for (const entity of this.entities) entity.visible = false;
+      this.threat = this.stress = this.tapeBurst = 0;
+      this.respawnFade = 1;
+      this.camera.fov = 68;
+      this.camera.updateProjectionMatrix();
+      if (this.controls) this.controls.enabled = this.active;
+      this.callbacks.message("打死了。你重生了。");
+      return;
+    }
+    this.deathHold = DEATH_HOLD;
+    this.callbacks.message("12 秒到了，没打死它。");
+  }
+  private fightCamera(dt: number) {
+    this.fightKnock = Math.max(0, this.fightKnock - dt);
+    const attacker = this.encounters.attacker ?? this.encounters.stalkers.find((stalker) => stalker.present);
+    if (attacker) {
+      const targetYaw = Math.atan2(this.position.x - attacker.position.x, this.position.z - attacker.position.z);
+      const turn = Math.atan2(Math.sin(targetYaw - this.yaw), Math.cos(targetYaw - this.yaw));
+      this.yaw += THREE.MathUtils.clamp(turn, -dt * 2.2, dt * 2.2);
+    }
+    this.pitch += (-0.04 - this.pitch) * Math.min(1, dt * 3);
+    this.camera.position.copy(this.position);
+    this.camera.rotation.set(this.pitch, this.yaw, 0);
+  }
   private attackCamera(dt: number) {
-    const attack = crushEnvelope(this.encounters.attackTime, this.settings.reducedMotion);
+    const attack = crushEnvelope(this.fight ? 0 : this.encounters.attackTime, this.settings.reducedMotion);
     const attacker = this.encounters.attacker;
     if (!attacker) return;
     const targetYaw = Math.atan2(this.position.x - attacker.position.x, this.position.z - attacker.position.z);
@@ -1322,7 +1400,8 @@ export class BackroomsEngine {
             this.alterUnseen();
           }
         }
-        if (this.encounters.attacking) this.attackCamera(dt);
+        if (this.fight) this.fightCamera(dt);
+        else if (this.encounters.attacking) this.attackCamera(dt);
         this.audio.update(
           this.seconds,
           this.camera.position,
@@ -1409,7 +1488,7 @@ export class BackroomsEngine {
       const tapeDamage = !this.settings.tapeEffects ? 0 : this.settings.reducedMotion
         ? Math.min(0.18, this.settings.tape)
         : this.settings.tape;
-      const attack = crushEnvelope(this.encounters.attackTime, this.settings.reducedMotion);
+      const attack = crushEnvelope(this.fight ? 0 : this.encounters.attackTime, this.settings.reducedMotion);
       // Proximity feeds horizontal tape loss continuously, without camera wobble.
       const tapeAnomaly = !this.settings.tapeEffects || this.settings.reducedMotion
         ? 0
@@ -1440,8 +1519,8 @@ export class BackroomsEngine {
         tapeDamage,
         tapeAnomaly,
         this.settings.reducedMotion,
-        this.encounters.attacking ? attack.red : 0,
-        Math.max(this.encounters.attacking ? attack.blackout : 0, this.respawnFade),
+        this.encounters.attacking && !this.fight ? attack.red : 0,
+        Math.max(this.encounters.attacking && !this.fight ? attack.blackout : 0, this.respawnFade),
       );
       this.tapeBurst = Math.max(0, this.tapeBurst - dt * 5);
       if (this.elapsed - this.lastStats > 0.12) {
@@ -1463,8 +1542,11 @@ export class BackroomsEngine {
           nearSwitch: this.goalHud.nearSwitch,
           backend: this.renderer?.backend ?? "",
           gamepad: this.gamepadConnected,
-          attacking: this.encounters.attacking,
-          canEscape: this.encounters.attacker?.phase === "grabbing",
+          attacking: this.encounters.attacking || !!this.fight,
+          canEscape: false,
+          fighting: !!this.fight,
+          fightLeft: this.fight ? Math.ceil(this.fight.left) : 0,
+          fightHp: this.fight?.hp ?? 0,
           encounter: this.preview ? this.encounters.stalkers.map((stalker, i) => `${this.entities[i].name.toUpperCase()} ${stalker.phase.toUpperCase()} · ${groundDistance(this.position, stalker.position).toFixed(1)} M`).join(" / ") : undefined,
         });
       }

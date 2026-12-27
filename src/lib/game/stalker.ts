@@ -123,6 +123,13 @@ export class Stalker {
   get attackTime() {
     return this.phase === "dead" ? CRUSH_DURATION : this.phase === "grabbing" ? this.phaseAge : 0;
   }
+  /** A won fight drops the creature and clears the hold. */
+  slay() {
+    if (this.phase !== "grabbing") return false;
+    this.speed = 0;
+    this.change("dead");
+    return true;
+  }
   /** A real player jump breaks the hold and buys enough time to run. */
   escape() {
     if (this.phase !== "grabbing") return false;
@@ -403,10 +410,7 @@ export class Stalker {
       return false;
     }
     if (this.phase === "grabbing") {
-      if (this.phaseAge >= CRUSH_DURATION) {
-        this.change("dead");
-        return true;
-      }
+      // The hold no longer finishes the player. The fight clock decides that.
       return false;
     }
     // Gaze is immediate; hearing and memory can use the slower perception cadence.

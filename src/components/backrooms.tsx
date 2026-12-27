@@ -502,6 +502,12 @@ export default function Backrooms() {
       {playing && !!stats.nearSwitch && !stats.nearGoal && !stats.attacking && (
         <button className="center-e" onClick={() => engine.current?.useSwitch()}>变色</button>
       )}
+      {playing && stats.fighting && (
+        <div className="fight-hud">
+          <p>打死它 · {stats.fightLeft} 秒 · 还剩 {stats.fightHp} 下</p>
+          <button type="button" onPointerDown={(event) => { event.preventDefault(); engine.current?.hit(); }}>打</button>
+        </div>
+      )}
       {playing && stats.canEscape && (
         <button className="portal-hint escape-hint" onPointerDown={(e) => { e.preventDefault(); engine.current?.jump(); }}
           onClick={(e) => { if (e.detail === 0) engine.current?.jump(); }}>
