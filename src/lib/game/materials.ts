@@ -42,7 +42,10 @@ function grain(
   }
   ctx.putImageData(image, 0, 0);
 }
-export function createMaterials() {
+const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+export async function createMaterials(progressive = false) {
+  if (progressive) await nextFrame();
   const notes = createDiscoveryNotes();
   const ambientMaps = createRoomAmbientPool();
   const textures: THREE.Texture[] = [];
@@ -61,10 +64,15 @@ export function createMaterials() {
     return maps;
   };
   const wallpaper = surface("wallpaper");
+  if (progressive) await nextFrame();
   const carpet = surface("carpet");
+  if (progressive) await nextFrame();
   const ceiling = surface("ceiling");
+  if (progressive) await nextFrame();
   const plaster = surface("plaster");
+  if (progressive) await nextFrame();
   const woodGrain = surface("wood");
+  if (progressive) await nextFrame();
   // A prismatic acrylic lens over three tubes: brighter bands where the lamps
   // sit, a fine pyramid texture, and falloff toward the painted steel rim.
   const lightMap = texture((ctx, s) => {
@@ -516,4 +524,4 @@ export function createMaterials() {
   };
   return materials;
 }
-export type Materials = ReturnType<typeof createMaterials>;
+export type Materials = Awaited<ReturnType<typeof createMaterials>>;

@@ -46,6 +46,7 @@ export default function Backrooms() {
     currentTape = useRef<Tape | null>(null),
     dialog = useRef<HTMLDialogElement>(null);
   const [ready, setReady] = useState(false),
+    [loadNote, setLoadNote] = useState("正在搜索信号"),
     [started, setStarted] = useState(false),
     [playing, setPlaying] = useState(false);
   const [savedSettings, setSettings] = useState<SavedSettings | null>(null),
@@ -85,6 +86,7 @@ export default function Backrooms() {
           tape.seed,
           {
             ready: () => setReady(true),
+            progress: (text) => setLoadNote(text),
             play: () => {
               setPlaying(true);
               setStarted(true);
@@ -146,8 +148,10 @@ export default function Backrooms() {
       const saved = JSON.parse(raw) as Seat;
       if (!saved.code || !saved.id) return;
       seat.current = saved;
-      setRoomCode(saved.code);
-      setOnline(saved.host ? "host" : "guest");
+      queueMicrotask(() => {
+        setRoomCode(saved.code);
+        setOnline(saved.host ? "host" : "guest");
+      });
     } catch {
       sessionStorage.removeItem("vackrooms-seat");
     }
@@ -387,7 +391,7 @@ export default function Backrooms() {
       </div>
       {!ready && !error && (
         <p className="loading-screen" role="status">
-          正在搜索信号<span>...</span>
+          {loadNote}<span>...</span>
         </p>
       )}
       {!playing && ready && !error && (

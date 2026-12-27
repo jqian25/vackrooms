@@ -21,6 +21,11 @@ export interface GameRenderer {
   updateSettings: (settings: RenderSettings) => void;
   recordFrame: (milliseconds: number, playing: boolean) => void;
   render: (time: number, damage: number, stress: number) => void;
+  /** Compile scene shaders before the first draw so loading can keep painting. */
+  compile: () => Promise<void>;
+  /** First paint skips shadows and the tape pass so the start screen can appear. */
+  setPreview: (preview: boolean) => void;
+  setShadows: (enabled: boolean) => void;
   dispose: () => void;
 }
 
@@ -157,6 +162,11 @@ export async function createRenderer(
           recordFrame: (milliseconds, playing) => {
             if (resolution.recordFrame(milliseconds, playing)) resize();
           },
+          compile: async () => {
+            await gpuRenderer.compileAsync(scene, camera);
+          },
+          setPreview: () => {},
+          setShadows: () => {},
           render: (t, d, s) => {
             water.update(t);
             seconds.value = t;
@@ -275,12 +285,22 @@ export async function createRenderer(
     recordFrame: (milliseconds, playing) => {
       if (resolution.recordFrame(milliseconds, playing)) resize();
     },
+    compile: async () => {
+      await renderer.compileAsync(scene, camera);
+    },
+    setPreview: (preview) => {
+      renderer.shadowMap.enabled = !preview;
+      material.userData.preview = preview;
+    },
+    setShadows: (enabled) => {
+      renderer.shadowMap.enabled = enabled;
+    },
     render: (t, d, s) => {
       water.update(t);
       material.uniforms.seconds.value = t;
       material.uniforms.damage.value = d;
       material.uniforms.anomaly.value = s;
-      if (!settings.tapeEffects && !contactEnabled()) {
+      if (material.userData.preview || (!settings.tapeEffects && !contactEnabled())) {
         renderer.setRenderTarget(null);
         renderer.render(scene, camera);
         return;

@@ -8,7 +8,7 @@ import { BALL_TOP } from "./ball-pit";
 import { nextTape, type Tape } from "./tape";
 import type { GenerationVersion } from "./generation";
 import { CELL, generateChunk, landmarkKind, SPAN, type ChunkData } from "./maze";
-import { createMaterials } from "./materials";
+import { createMaterials, type Materials } from "./materials";
 import { createRenderer, type GameRenderer } from "./renderer";
 import { TapeOverlay } from "./tape-overlay";
 import { buildSection, type Portal, type Section } from "./world";
@@ -55,6 +55,7 @@ export interface GameStats {
 }
 interface Callbacks {
   ready: (backend: string) => void;
+  progress?: (text: string) => void;
   play: () => void;
   pause: () => void;
   settings: () => void;
@@ -82,7 +83,7 @@ export class BackroomsEngine {
   } | null = null;
   private lastScreens = -1;
   private motor: CharacterMotor | null = null;
-  private materials = createMaterials();
+  private materials!: Materials;
   private chunks = new Map<string, ChunkData>();
   private sections = new Map<string, Section>();
   private lights: THREE.SpotLight[] = [];
@@ -206,13 +207,6 @@ export class BackroomsEngine {
     this.scene.add(this.flashlight, this.flashlight.target, ...this.entities);
     this.camera.rotation.order = "YXZ";
     if (process.env.NODE_ENV === "development") this.visitLandmark();
-    this.stream();
-    if (this.scene.fog instanceof THREE.Fog) {
-      this.goal = new LevelGoal(this.scene, this.scene.fog, this.hemisphere, [
-        this.materials.wall, this.materials.floor, this.materials.top, this.materials.trim,
-      ]);
-    }
-    this.updateLights();
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
     void this.initialize();
@@ -252,6 +246,17 @@ export class BackroomsEngine {
   }
   private async initialize() {
     try {
+      this.callbacks.progress?.("正在铺墙和地毯");
+      this.materials = await createMaterials(true);
+      this.callbacks.progress?.("正在打开附近的房间");
+      await this.streamInitial();
+      this.callbacks.progress?.("正在打开镜头");
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.goal = new LevelGoal(this.scene, this.scene.fog, this.hemisphere, [
+          this.materials.wall, this.materials.floor, this.materials.top, this.materials.trim,
+        ]);
+      }
+      this.updateLights();
       const motor = await CharacterMotor.create(this.position);
       if (!this.alive) {
         motor.dispose();
@@ -302,7 +307,7 @@ export class BackroomsEngine {
       this.bind();
       this.camera.position.copy(this.position);
       this.camera.rotation.set(this.pitch, this.yaw, 0);
-      renderer.render(0, this.settings.tape, 0);
+      renderer.setPreview(true);
       this.callbacks.ready(renderer.backend);
       if (!document.hidden) this.frameId = requestAnimationFrame(this.tick);
     } catch (error) {
@@ -492,6 +497,8 @@ export class BackroomsEngine {
     this.tapeBurst = 0.65;
     if (this.controls) this.controls.enabled = !this.encounters.attacking;
     this.hasStarted = true;
+    this.renderer?.setPreview(false);
+    this.renderer?.setShadows(true);
     if (lock) this.requestLock();
     this.callbacks.play();
     if (!this.toldStart) {
@@ -674,6 +681,31 @@ export class BackroomsEngine {
     this.padInteract = input.held.has(PAD.interact);
     // Match mouse sensitivity, with stick turning measured per second.
     this.look(input.look.x * 1100 * dt, input.look.y * 850 * dt);
+  }
+  private nextFrame() {
+    return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
+  /** Build the opening sections one at a time so the loading screen can keep painting. */
+  private async streamInitial() {
+    const cx = Math.floor(this.position.x / SPAN),
+      cz = Math.floor(this.position.z / SPAN);
+    this.streamedX = cx;
+    this.streamedZ = cz;
+    for (let z = cz - 1; z <= cz + 1; z++)
+      for (let x = cx - 1; x <= cx + 1; x++) {
+        const key = `${x},${z}`;
+        const data = generateChunk(x, z, this.seed, this.depth, this.generationVersion);
+        this.chunks.set(key, data);
+        const section = buildSection(data, this.materials, this.depth);
+        this.prepareWater(section);
+        this.sections.set(key, section);
+        this.navigation.addSection(key, data, section.colliders);
+        this.scene.add(section.group);
+        await this.nextFrame();
+      }
+    this.shadows.invalidate();
+    this.lastLights = -10;
+    this.lastScreens = -1;
   }
   private stream() {
     const cx = Math.floor(this.position.x / SPAN),
@@ -1465,7 +1497,7 @@ export class BackroomsEngine {
     this.wardrobe.dispose();
     this.entityMaterial.dispose();
     this.lights.forEach((light) => light.dispose());
-    this.materials.dispose();
+    this.materials?.dispose();
     this.tapeOverlay?.dispose();
     this.renderer?.dispose();
     this.renderer?.canvas.remove();

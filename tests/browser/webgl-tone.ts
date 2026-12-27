@@ -9,7 +9,7 @@ export async function checkWebGLTone(forceByteTarget = false, fixture?: "luminou
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
   camera.position.z = 3;
   const geometry = new THREE.PlaneGeometry(10, 10);
-  const fixtureMaterials = fixture ? createMaterials() : undefined;
+  const fixtureMaterials = fixture ? await createMaterials() : undefined;
   const material = fixtureMaterials && fixture ? fixtureMaterials[fixture] : new THREE.MeshBasicMaterial({
     // The supported path must retain an HDR channel above 1. Byte targets are
     // intentionally checked only inside their representable color range.
