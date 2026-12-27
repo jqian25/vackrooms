@@ -13,7 +13,6 @@ import {
   random,
   hash,
   inLandmark,
-  ceilingAt,
   canStand,
   cellAt,
   poolBounds,
@@ -34,6 +33,15 @@ import {
   cutSegment,
   stairBlocks,
 } from "./room-shapes";
+import {
+  STAIR_DOOR_HEIGHT,
+  STAIR_DOOR_WIDTH,
+  doorOnWall,
+  sectionStairDoors,
+  sectionCeiling,
+  stairLayout,
+  type StairExit,
+} from "./stair-exit";
 import { markTubePanel, pickFixtureChannel } from "./fixture-lighting";
 import type { Materials } from "./materials";
 import { configureSurfaceSampling, projectSurfaceUVs } from "./surface-textures";
@@ -81,6 +89,7 @@ export interface Section {
   /** Instanced ball pits that part around the player. */
   ballPits: BallPit[];
   computers: ComputerStation[];
+  stairExits: StairExit[];
   occluders: THREE.Mesh[];
   dispose: () => void;
 }
@@ -101,6 +110,14 @@ export function buildSection(
   const ballPits: BallPit[] = [];
   const shapedColliders: ShapedObstacle[] = [];
   const computers: ComputerStation[] = [];
+  const stairExits: StairExit[] = [];
+  const stairDoors = sectionStairDoors(data);
+  const roomMaterial = new THREE.MeshStandardMaterial({
+    color: "#070707",
+    roughness: 1,
+    emissive: "#120808",
+    emissiveIntensity: 0.15,
+  });
   const looseFurniture: ShapedObstacle[] = [];
   const lampLights: THREE.Vector3[] = [];
   const lighting = planRoomLighting(data);
@@ -255,6 +272,30 @@ export function buildSection(
         0,
       );
     }
+  }
+  function splitWall(
+    x: number,
+    z: number,
+    vertical: boolean,
+    height: number,
+    door: { along: number; sill: number },
+    material: THREE.Material,
+  ) {
+    const half = STAIR_DOOR_WIDTH / 2;
+    const start = vertical ? z - CELL / 2 : x - CELL / 2;
+    const end = start + CELL;
+    const left = door.along - half - start;
+    const right = end - (door.along + half);
+    const piece = (length: number, h: number, along: number, y: number) => {
+      if (length <= 0.02 || h <= 0.02) return;
+      if (vertical) box(0.18, h, length, x, y, along, material);
+      else box(length, h, 0.18, along, y, z, material);
+    };
+    piece(left, height, start + left / 2, height / 2);
+    piece(right, height, end - right / 2, height / 2);
+    const opening = Math.max(0, door.sill - 0.28);
+    piece(STAIR_DOOR_WIDTH, opening, door.along, opening / 2);
+    piece(STAIR_DOOR_WIDTH, height - door.sill - STAIR_DOOR_HEIGHT, door.along, door.sill + STAIR_DOOR_HEIGHT + (height - door.sill - STAIR_DOOR_HEIGHT) / 2);
   }
   function model(kind: FurnitureKind, lampOn = false, variant = 0) {
     return mats.furniture.get(kind, lampOn, variant);
@@ -430,7 +471,7 @@ export function buildSection(
     if (shapedCells.has(cz * CHUNK + cx)) return false;
     const source = model(kind, lampOn, variant),
       bits = data.cells[cz * CHUNK + cx];
-    const ceiling = ceilingAt(data, cx, cz);
+    const ceiling = sectionCeiling(data, cx, cz);
     const x = (cx + 0.5) * CELL,
       z = (cz + 0.5) * CELL;
     const closed = [N, E, S, W].filter((bit) => !(bits & bit));
@@ -580,7 +621,7 @@ export function buildSection(
         const neighbor = (cz + dz) * CHUNK + cx + dx;
         if (play.has(neighbor)) continue;
         // An inflatable arch welcomes you in from the office.
-        const header = Math.min(ceilingAt(data, cx, cz), ceilingAt(data, cx + dx, cz + dz));
+        const header = Math.min(sectionCeiling(data, cx, cz), sectionCeiling(data, cx + dx, cz + dz));
         if (header < 2.9) continue;
         for (const side of [-1, 1]) {
           const [px, pz] = at(side * 1.5, 0);
@@ -680,7 +721,7 @@ export function buildSection(
       cz = Math.floor(cut.cell / CHUNK);
     const bx = cx * CELL,
       bz = cz * CELL;
-    const height = ceilingAt(data, cx, cz);
+    const height = sectionCeiling(data, cx, cz);
     const { corner, from, to, normal, length } = cutSegment(cut);
     const mx = bx + (from[0] + to[0]) / 2,
       mz = bz + (from[1] + to[1]) / 2;
@@ -719,19 +760,13 @@ export function buildSection(
     });
   }
   for (const run of data.stairs ?? []) {
-    // Stairs to nowhere: carpeted steps climb a wall to a door that opens on plaster.
+    // Carpeted steps climb to a dark room. Walking in enters the next level.
     const bx = (run.cell % CHUNK) * CELL,
       bz = Math.floor(run.cell / CHUNK) * CELL;
     const alongX = run.wall === N || run.wall === S;
     const blocks = stairBlocks(run);
     blocks.forEach(([x0, z0, x1, z1, top], index) => {
       box(x1 - x0, top, z1 - z0, bx + (x0 + x1) / 2, top / 2, bz + (z0 + z1) / 2, theme.floor);
-      colliders.push(
-        new THREE.Box3(
-          new THREE.Vector3(ox + bx + x0, 0, oz + bz + z0),
-          new THREE.Vector3(ox + bx + x1, top, oz + bz + z1),
-        ),
-      );
       if (index === blocks.length - 1) return;
       // Nosing on each tread's leading edge.
       const lead = alongX ? (run.dir > 0 ? x0 : x1) : run.dir > 0 ? z0 : z1;
@@ -740,27 +775,69 @@ export function buildSection(
       else
         box(STAIR_WIDTH, 0.035, 0.05, bx + (x0 + x1) / 2, top - 0.012, bz + lead + run.dir * 0.025, mats.trim);
     });
-    const landing = STAIR_START + run.steps * STAIR_TREAD + STAIR_LANDING / 2;
-    const along = run.dir > 0 ? landing : CELL - landing;
-    const inward = run.wall === N || run.wall === W ? 1 : -1;
-    const face = inward > 0 ? 0.09 : CELL - 0.09;
-    const doorPart = (w: number, h: number, depth: number, u: number, y: number, mat: THREE.Material) => {
-      const v = face + (inward * depth) / 2;
-      if (alongX) box(w, h, depth, bx + along + u, y, bz + v, mat);
-      else box(depth, h, w, bx + v, y, bz + along + u, mat);
+    const layout = stairLayout(data, run);
+    const room = layout.room;
+    const landingEnd = STAIR_START + run.steps * STAIR_TREAD + STAIR_LANDING;
+    const endAlong = run.dir > 0 ? landingEnd : CELL - landingEnd;
+    const wallAlong = layout.vertical ? layout.x - bx : layout.z - bz;
+    const bridgeMid = (endAlong + wallAlong) / 2;
+    const bridgeLen = Math.abs(wallAlong - endAlong) + 0.24;
+    if (layout.vertical) {
+      box(bridgeLen, 0.12, STAIR_DOOR_WIDTH, bx + bridgeMid, run.rise - 0.06, layout.z, theme.floor);
+      colliders.push(new THREE.Box3(
+        new THREE.Vector3(ox + bx + Math.min(endAlong, wallAlong) - 0.04, run.rise - 0.12, oz + layout.z - STAIR_DOOR_WIDTH / 2),
+        new THREE.Vector3(ox + bx + Math.max(endAlong, wallAlong) + 0.04, run.rise, oz + layout.z + STAIR_DOOR_WIDTH / 2),
+      ));
+    } else {
+      box(STAIR_DOOR_WIDTH, 0.12, bridgeLen, layout.x, run.rise - 0.06, bz + bridgeMid, theme.floor);
+      colliders.push(new THREE.Box3(
+        new THREE.Vector3(ox + layout.x - STAIR_DOOR_WIDTH / 2, run.rise - 0.12, oz + bz + Math.min(endAlong, wallAlong) - 0.04),
+        new THREE.Vector3(ox + layout.x + STAIR_DOOR_WIDTH / 2, run.rise, oz + bz + Math.max(endAlong, wallAlong) + 0.04),
+      ));
+    }
+    const roomBox = (w: number, h: number, d: number, x: number, y: number, z: number) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), roomMaterial);
+      mesh.position.set(ox + x, y, oz + z);
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      colliders.push(new THREE.Box3(
+        new THREE.Vector3(ox + x - w / 2, y - h / 2, oz + z - d / 2),
+        new THREE.Vector3(ox + x + w / 2, y + h / 2, oz + z + d / 2),
+      ));
     };
-    const sill = run.rise;
-    doorPart(0.86, 2.02, 0.05, 0, sill + 1.01, mats.wood);
-    doorPart(0.07, 2.1, 0.08, -0.465, sill + 1.05, mats.trim);
-    doorPart(0.07, 2.1, 0.08, 0.465, sill + 1.05, mats.trim);
-    doorPart(1.0, 0.07, 0.08, 0, sill + 2.1, mats.trim);
-    doorPart(0.05, 0.05, 0.11, 0.33 * run.dir, sill + 1.0, mats.metal);
+    const roomW = room.maxX - room.minX;
+    const roomD = room.maxZ - room.minZ;
+    const roomX = (room.minX + room.maxX) / 2;
+    const roomZ = (room.minZ + room.maxZ) / 2;
+    roomBox(roomW, 0.12, roomD, roomX, run.rise - 0.06, roomZ);
+    roomBox(roomW, 0.12, roomD, roomX, run.rise + STAIR_DOOR_HEIGHT, roomZ);
+    if (layout.vertical) {
+      roomBox(roomW, STAIR_DOOR_HEIGHT, 0.12, roomX, run.rise + STAIR_DOOR_HEIGHT / 2, room.minZ);
+      roomBox(roomW, STAIR_DOOR_HEIGHT, 0.12, roomX, run.rise + STAIR_DOOR_HEIGHT / 2, room.maxZ);
+      const backX = layout.x < roomX ? room.maxX : room.minX;
+      roomBox(0.12, STAIR_DOOR_HEIGHT, roomD, backX, run.rise + STAIR_DOOR_HEIGHT / 2, roomZ);
+    } else {
+      roomBox(0.12, STAIR_DOOR_HEIGHT, roomD, room.minX, run.rise + STAIR_DOOR_HEIGHT / 2, roomZ);
+      roomBox(0.12, STAIR_DOOR_HEIGHT, roomD, room.maxX, run.rise + STAIR_DOOR_HEIGHT / 2, roomZ);
+      const backZ = layout.z < roomZ ? room.maxZ : room.minZ;
+      roomBox(roomW, STAIR_DOOR_HEIGHT, 0.12, roomX, run.rise + STAIR_DOOR_HEIGHT / 2, backZ);
+    }
+    stairExits.push({
+      room: {
+        minX: ox + room.minX,
+        maxX: ox + room.maxX,
+        minZ: oz + room.minZ,
+        maxZ: oz + room.maxZ,
+        floor: run.rise,
+      },
+      virus: { x: ox + layout.virus.x, z: oz + layout.virus.z },
+    });
   }
   if (data.playroom) buildPlayroom(data.playroom.palette);
   for (let cell = 0; cell < CHUNK * CHUNK; cell++) {
     const cx = cell % CHUNK,
       cz = Math.floor(cell / CHUNK);
-    const height = ceilingAt(data, cx, cz);
+    const height = sectionCeiling(data, cx, cz);
     if (height < 9 || inLandmark(data.landmark, cx, cz)) continue;
     // Shafts keep the storeys they never built: bands and tubes climb every wall.
     const bits = data.cells[cell];
@@ -772,7 +849,7 @@ export function buildSection(
     ];
     sides.forEach((side, index) => {
       // Over an open edge the wall only begins at the lower ceiling's header.
-      const bottom = bits & side.bit ? Math.min(height, ceilingAt(data, side.nx, side.nz)) : 0;
+      const bottom = bits & side.bit ? Math.min(height, sectionCeiling(data, side.nx, side.nz)) : 0;
       const offset = (d: number) => side.alongX
         ? [side.x, side.z + side.inward * d]
         : [side.x + side.inward * d, side.z];
@@ -817,22 +894,26 @@ export function buildSection(
         z = (cz + 0.5) * CELL,
         bits = data.cells[cz * CHUNK + cx];
       const landmark = inLandmark(data.landmark, cx, cz);
-      const height = ceilingAt(data, cx, cz);
+      const height = sectionCeiling(data, cx, cz);
       plane(
         CELL, CELL, x, height, z,
         courtyard && landmark ? mats.courtyardWall : mats.top,
         Math.PI / 2, 0, 2.4,
       );
-      const northHeight = Math.max(height, ceilingAt(data, cx, cz - 1));
-      const westHeight = Math.max(height, ceilingAt(data, cx - 1, cz));
+      const northHeight = Math.max(height, sectionCeiling(data, cx, cz - 1));
+      const westHeight = Math.max(height, sectionCeiling(data, cx - 1, cz));
       // Play areas paint the plaster above their puffed walls.
       const funAt = (nx: number, nz: number) =>
         play.has(cz * CHUNK + cx) || (nx >= 0 && nz >= 0 && nx < CHUNK && nz < CHUNK && play.has(nz * CHUNK + nx))
           ? mats.funWall
           : theme.wall;
-      if (!(bits & N)) wall(x, cz * CELL, false, northHeight, funAt(cx, cz - 1));
-      else if (height !== ceilingAt(data, cx, cz - 1)) {
-        const header = Math.min(height, ceilingAt(data, cx, cz - 1));
+      if (!(bits & N)) {
+        const door = doorOnWall(stairDoors, false, x, cz * CELL, cx * CELL);
+        if (door) splitWall(x, cz * CELL, false, northHeight, door, funAt(cx, cz - 1));
+        else wall(x, cz * CELL, false, northHeight, funAt(cx, cz - 1));
+      }
+      else if (height !== sectionCeiling(data, cx, cz - 1)) {
+        const header = Math.min(height, sectionCeiling(data, cx, cz - 1));
         box(
           CELL,
           northHeight - header,
@@ -843,9 +924,13 @@ export function buildSection(
           theme.wall,
         );
       }
-      if (!(bits & W)) wall(cx * CELL, z, true, westHeight, funAt(cx - 1, cz));
-      else if (height !== ceilingAt(data, cx - 1, cz)) {
-        const header = Math.min(height, ceilingAt(data, cx - 1, cz));
+      if (!(bits & W)) {
+        const door = doorOnWall(stairDoors, true, cx * CELL, z, cz * CELL);
+        if (door) splitWall(cx * CELL, z, true, westHeight, door, funAt(cx - 1, cz));
+        else wall(cx * CELL, z, true, westHeight, funAt(cx - 1, cz));
+      }
+      else if (height !== sectionCeiling(data, cx - 1, cz)) {
+        const header = Math.min(height, sectionCeiling(data, cx - 1, cz));
         box(
           0.18,
           westHeight - header,
@@ -1293,7 +1378,7 @@ export function buildSection(
     const b = obstacle.bounds;
     const interior = b.clone().expandByScalar(-0.025);
     const home = cellAt(chunks, (b.min.x + b.max.x) / 2, (b.min.z + b.max.z) / 2);
-    const ceiling = home ? ceilingAt(data, home.cx, home.cz) : HEIGHT;
+    const ceiling = home ? sectionCeiling(data, home.cx, home.cz) : HEIGHT;
     let clear = Math.abs(b.min.y) < 0.03 && b.max.y < ceiling - 0.03;
     const nx = Math.max(1, Math.ceil((b.max.x - b.min.x) / (CELL / 4)));
     const nz = Math.max(1, Math.ceil((b.max.z - b.min.z) / (CELL / 4)));
@@ -1385,8 +1470,10 @@ export function buildSection(
     water,
     ballPits,
     computers,
+    stairExits,
     occluders,
     dispose: () => {
+      roomMaterial.dispose();
       ownedMaterials.forEach((material) => material.dispose());
       group.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {

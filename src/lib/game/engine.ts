@@ -23,6 +23,12 @@ import { RemotePlayers, type RemoteBody } from "./remote-players";
 import { crushEnvelope, DEATH_HOLD } from "./encounter-effects";
 import { fightLost, fightWon, hitFight, startFight, stepFight, type Fight } from "./fight";
 import { ComputerScreens } from "./computer-screens";
+import {
+  insideStairRoom,
+  stepVirus,
+  virusHits,
+  type VirusBody,
+} from "./stair-exit";
 import { computerFocus, type ComputerStation } from "./computers";
 import { ShadowCache } from "./shadow-cache";
 import {
@@ -147,6 +153,8 @@ export class BackroomsEngine {
   private wakeIdle = 0;
   private stepSide = 1;
   private depth = 0;
+  private viruses: { body: VirusBody; mesh: THREE.Group }[] = [];
+  private enteringRoom = false;
   private stress = 0;
   private tapeBurst = 0;
   private tapeOverlay: TapeOverlay | null = null;
@@ -650,10 +658,11 @@ export class BackroomsEngine {
     this.encounters.setEnabled(settings.entities);
     if (!settings.entities) {
       this.entities.forEach((entity) => { entity.visible = false; });
+      this.syncViruses();
       this.threat = this.stress = this.tapeBurst = this.deathHold = 0;
       if (this.controls) this.controls.enabled = this.active && !this.focusedComputer;
       this.audio.entityThreat(0, 0, this.seconds, 0);
-    }
+    } else this.syncViruses();
     if (this.controls) this.controls.pointerSpeed = settings.sensitivity;
     this.audio.setVolume(settings.volume);
   }
@@ -758,6 +767,7 @@ export class BackroomsEngine {
     this.shadows.invalidate();
     this.lastLights = -10;
     this.lastScreens = -1;
+    this.syncViruses();
   }
   private stream() {
     const cx = Math.floor(this.position.x / SPAN),
@@ -788,6 +798,7 @@ export class BackroomsEngine {
     this.shadows.invalidate();
     this.lastLights = -10;
     this.lastScreens = -1;
+    this.syncViruses();
   }
   private disturbWater(x: number, z: number, strength: number) {
     // Rings are timed on the render clock, which stops under reduced motion.
@@ -1024,7 +1035,78 @@ export class BackroomsEngine {
       ][this.depth % 4],
     );
   }
+  private syncViruses() {
+    for (const virus of this.viruses) {
+      virus.mesh.removeFromParent();
+      virus.mesh.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.geometry.dispose();
+          (object.material as THREE.Material).dispose();
+        }
+      });
+    }
+    this.viruses = [];
+    if (!this.settings.entities) return;
+    for (const section of this.sections.values())
+      for (const exit of section.stairExits) {
+        const mesh = new THREE.Group();
+        const skin = new THREE.MeshStandardMaterial({ color: "#3d4a28", roughness: 0.85 });
+        const body = new THREE.Mesh(new THREE.SphereGeometry(0.38, 10, 8), skin);
+        body.scale.set(1.15, 0.85, 1.05);
+        body.position.y = 0.42;
+        mesh.add(body);
+        for (let i = 0; i < 7; i++) {
+          const spike = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.28, 5), skin);
+          const angle = (i / 7) * Math.PI * 2;
+          spike.position.set(Math.cos(angle) * 0.34, 0.55, Math.sin(angle) * 0.3);
+          spike.rotation.z = Math.cos(angle) * 0.8;
+          spike.rotation.x = Math.sin(angle) * 0.8;
+          mesh.add(spike);
+        }
+        mesh.position.set(exit.virus.x, 0, exit.virus.z);
+        this.scene.add(mesh);
+        this.viruses.push({
+          mesh,
+          body: {
+            x: exit.virus.x,
+            z: exit.virus.z,
+            homeX: exit.virus.x,
+            homeZ: exit.virus.z,
+            targetX: exit.virus.x,
+            targetZ: exit.virus.z,
+            wait: 0.4,
+          },
+        });
+      }
+  }
+  private updateViruses(dt: number) {
+    if (!this.settings.entities || this.deathHold > 0 || this.fight) return;
+    for (const virus of this.viruses) {
+      stepVirus(virus.body, dt);
+      virus.mesh.position.set(virus.body.x, Math.sin(this.elapsed * 2.2) * 0.04, virus.body.z);
+      if (virusHits(this.position, virus.body)) {
+        this.deathHold = DEATH_HOLD;
+        this.callbacks.message("碰到病毒了。");
+        return;
+      }
+    }
+  }
+  private enterStairRoom() {
+    if (this.enteringRoom || this.deathHold > 0) return;
+    for (const section of this.sections.values())
+      for (const exit of section.stairExits)
+        if (insideStairRoom(exit, this.position.x, this.position.y, this.position.z)) {
+          this.enteringRoom = true;
+          this.depth++;
+          this.rebuildWorld();
+          this.callbacks.message(`你进入了第 ${this.depth + 1} 层。`);
+          this.enteringRoom = false;
+          return;
+        }
+  }
   private rebuildWorld() {
+    for (const virus of this.viruses) virus.mesh.removeFromParent();
+    this.viruses = [];
     for (const section of this.sections.values()) section.dispose();
     this.sections.clear();
     this.chunks.clear();
@@ -1040,6 +1122,7 @@ export class BackroomsEngine {
     this.playerSpeed = 0;
     this.stream();
     this.updateLights();
+    this.syncViruses();
   }
   private respawn() {
     const online = this.role !== "off";
@@ -1423,6 +1506,8 @@ export class BackroomsEngine {
             this.lastChange = this.seconds;
             this.alterUnseen();
           }
+          this.updateViruses(dt);
+          this.enterStairRoom();
         }
         if (this.fight) this.fightCamera(dt);
         else if (this.encounters.attacking) this.attackCamera(dt);
@@ -1596,6 +1681,8 @@ export class BackroomsEngine {
     this.controls?.dispose();
     this.computerScreens?.dispose();
     this.motor?.dispose();
+    for (const virus of this.viruses ?? []) virus.mesh.removeFromParent();
+    this.viruses = [];
     for (const s of this.sections.values()) s.dispose();
     for (const entity of this.entities) this.disposeEntity(entity);
     this.people?.dispose(this.scene);

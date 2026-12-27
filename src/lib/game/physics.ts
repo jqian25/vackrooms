@@ -8,12 +8,20 @@ import {
   N,
   SPAN,
   W,
-  ceilingAt,
   poolBounds,
   courtyardBounds,
   type ChunkData,
   type PoolBounds,
 } from "./maze";
+import {
+  STAIR_DOOR_HEIGHT,
+  STAIR_DOOR_WIDTH,
+  doorOnWall,
+  sectionStairDoors,
+  sectionCeiling,
+} from "./stair-exit";
+import { STAIR_START, STAIR_TREAD, STAIR_WIDTH, stairBlocks } from "./room-shapes";
+import { Quaternion, Euler } from "three";
 import { TRAMPOLINE_RADIUS, TRAMPOLINE_TOP, deckRects } from "./pool-shape";
 
 let initialization: Promise<void> | undefined;
@@ -156,10 +164,41 @@ export class CharacterMotor {
         for (const rect of deckRects(design))
           floor(basin.x + rect.x, basin.z + rect.z, rect.width, rect.length);
     } else floor(0, 0, SPAN, SPAN);
+    const stairDoors = sectionStairDoors(data);
+    const wallRun = (
+      vertical: boolean,
+      x: number,
+      z: number,
+      height: number,
+      cellStart: number,
+    ) => {
+      const door = doorOnWall(stairDoors, vertical, x, z, cellStart);
+      if (!door) {
+        if (vertical) box(ox + x, height / 2, oz + z, 0.09, height / 2, CELL / 2);
+        else box(ox + x, height / 2, oz + z, CELL / 2, height / 2, 0.09);
+        return;
+      }
+      const half = STAIR_DOOR_WIDTH / 2;
+      const start = cellStart;
+      const end = cellStart + CELL;
+      const left = door.along - half - start;
+      const right = end - (door.along + half);
+      const piece = (length: number, h: number, along: number, y: number) => {
+        if (length <= 0.02 || h <= 0.02) return;
+        if (vertical) box(ox + x, y, oz + along, 0.09, h / 2, length / 2);
+        else box(ox + along, y, oz + z, length / 2, h / 2, 0.09);
+      };
+      piece(left, height, start + left / 2, height / 2);
+      piece(right, height, end - right / 2, height / 2);
+      const opening = Math.max(0, door.sill - 0.28);
+      piece(STAIR_DOOR_WIDTH, opening, door.along, opening / 2);
+      const top = height - door.sill - STAIR_DOOR_HEIGHT;
+      piece(STAIR_DOOR_WIDTH, top, door.along, door.sill + STAIR_DOOR_HEIGHT + top / 2);
+    };
     for (let z = 0; z < CHUNK; z++)
       for (let x = 0; x < CHUNK; x++) {
         const bits = data.cells[z * CHUNK + x];
-        const height = ceilingAt(data, x, z);
+        const height = sectionCeiling(data, x, z);
         box(
           ox + (x + 0.5) * CELL,
           height + 0.06,
@@ -168,30 +207,16 @@ export class CharacterMotor {
           0.06,
           CELL / 2,
         );
-        const northHeight = Math.max(height, ceilingAt(data, x, z - 1));
-        const westHeight = Math.max(height, ceilingAt(data, x - 1, z));
+        const northHeight = Math.max(height, sectionCeiling(data, x, z - 1));
+        const westHeight = Math.max(height, sectionCeiling(data, x - 1, z));
         if (!(bits & N))
-          box(
-            ox + (x + 0.5) * CELL,
-            northHeight / 2,
-            oz + z * CELL,
-            CELL / 2,
-            northHeight / 2,
-            0.09,
-          );
+          wallRun(false, (x + 0.5) * CELL, z * CELL, northHeight, x * CELL);
         if (!(bits & W))
-          box(
-            ox + x * CELL,
-            westHeight / 2,
-            oz + (z + 0.5) * CELL,
-            0.09,
-            westHeight / 2,
-            CELL / 2,
-          );
+          wallRun(true, x * CELL, (z + 0.5) * CELL, westHeight, z * CELL);
         // Match the soffit above open transitions between ceiling heights.
-        const northHeader = Math.min(height, ceilingAt(data, x, z - 1));
-        const westHeader = Math.min(height, ceilingAt(data, x - 1, z));
-        if (bits & N && height !== ceilingAt(data, x, z - 1))
+        const northHeader = Math.min(height, sectionCeiling(data, x, z - 1));
+        const westHeader = Math.min(height, sectionCeiling(data, x - 1, z));
+        if (bits & N && height !== sectionCeiling(data, x, z - 1))
           box(
             ox + (x + 0.5) * CELL,
             (northHeight + northHeader) / 2,
@@ -200,7 +225,7 @@ export class CharacterMotor {
             (northHeight - northHeader) / 2,
             0.09,
           );
-        if (bits & W && height !== ceilingAt(data, x - 1, z))
+        if (bits & W && height !== sectionCeiling(data, x - 1, z))
           box(
             ox + x * CELL,
             (westHeight + westHeader) / 2,
@@ -210,6 +235,43 @@ export class CharacterMotor {
             CELL / 2,
           );
       }
+    for (const run of data.stairs ?? []) {
+      const blocks = stairBlocks(run);
+      const landing = blocks[blocks.length - 1];
+      const alongX = run.wall === 1 || run.wall === 4;
+      const bx = (run.cell % CHUNK) * CELL;
+      const bz = Math.floor(run.cell / CHUNK) * CELL;
+      const climb = run.steps * STAIR_TREAD;
+      const rise = run.rise;
+      const length = Math.hypot(climb, rise);
+      const angle = Math.atan2(rise, climb) * run.dir;
+      const midAlong = STAIR_START + climb / 2;
+      const along = run.dir > 0 ? midAlong : CELL - midAlong;
+      const across = (landing[1] + landing[3]) / 2;
+      const ramp = RAPIER.ColliderDesc.cuboid(
+        alongX ? length / 2 : STAIR_WIDTH / 2,
+        0.06,
+        alongX ? STAIR_WIDTH / 2 : length / 2,
+      );
+      const rotation = new Quaternion().setFromEuler(
+        alongX ? new Euler(0, 0, angle) : new Euler(-angle, 0, 0),
+      );
+      ramp.setTranslation(
+        ox + bx + (alongX ? along : across),
+        rise / 2,
+        oz + bz + (alongX ? across : along),
+      );
+      ramp.setRotation({ x: rotation.x, y: rotation.y, z: rotation.z, w: rotation.w });
+      colliders.push(this.world.createCollider(ramp));
+      box(
+        ox + bx + (landing[0] + landing[2]) / 2,
+        landing[4] - 0.06,
+        oz + bz + (landing[1] + landing[3]) / 2,
+        (landing[2] - landing[0]) / 2,
+        0.06,
+        (landing[3] - landing[1]) / 2,
+      );
+    }
     const shapedBounds = new Set(shapedObstacles.map(({ bounds }) => bounds));
     for (const b of obstacles) {
       if (shapedBounds.has(b)) continue;

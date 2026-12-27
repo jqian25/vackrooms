@@ -56,11 +56,15 @@ export interface ChunkData {
   theme: Theme;
   seed: number;
   landmark: Landmark;
+  /** Tape seed, depth, and generation, so a section can read its neighbors. */
+  tapeSeed?: number;
+  depth?: number;
+  generation?: GenerationVersion;
   /** Generation 2: per-cell ceilings outside the landmark. */
   ceilings?: Float64Array;
   /** Generation 2: angled walls across dead corners. */
   cuts?: CornerCut[];
-  /** Generation 2: flights that climb to sealed doors. */
+  /** Generation 2: flights that climb to a dark room. */
   stairs?: StairRun[];
   /** Generation 2: an inflatable play area inside the office. */
   playroom?: Playroom;
@@ -473,6 +477,11 @@ export function generateChunk(
             ? "archive"
             : "pool";
   const data: ChunkData = { x, z, cells, theme, seed: chunkSeed, landmark };
+  Object.defineProperties(data, {
+    tapeSeed: { value: seed },
+    depth: { value: depth },
+    generation: { value: generation },
+  });
   if (generation === 2) planRoomShapes(data, seed, depth);
   return data;
 }
