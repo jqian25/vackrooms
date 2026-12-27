@@ -159,7 +159,7 @@ export class BackroomsEngine {
   private hemisphere = new THREE.HemisphereLight("#fff4cd", "#a39770", 1.15);
   private ambient = new THREE.AmbientLight("#fff5d6", 0.3);
   private lastChange = 0;
-  private drag: { x: number; y: number; id: number } | null = null;
+  private drag: { x: number; y: number; id: number; startX: number; startY: number } | null = null;
   private touchMove = { x: 0, y: 0 };
   private gamepad = new GamepadInput();
   private gamepadConnected = false;
@@ -308,6 +308,7 @@ export class BackroomsEngine {
         this.container,
         () => this.leaveComputer(),
         (powered) => this.audio.powerComputer(powered),
+        () => this.useComputer(false),
       );
       this.resize();
       this.bind();
@@ -451,9 +452,16 @@ export class BackroomsEngine {
       "pointerdown",
       (e) => {
         if (!this.active || this.focusedComputer) return;
-        if (e.pointerType === "mouse" && !this.locked) this.requestLock();
+        const nearComputer = !!this.computerScreens?.nearest;
+        if (e.pointerType === "mouse" && !this.locked && !nearComputer) this.requestLock();
         if (!this.locked) {
-          this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+          this.drag = {
+            x: e.clientX,
+            y: e.clientY,
+            id: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+          };
           try {
             this.renderer!.canvas.setPointerCapture(e.pointerId);
           } catch {
@@ -477,12 +485,28 @@ export class BackroomsEngine {
           (e.clientX - this.drag.x) * 1.25,
           (e.clientY - this.drag.y) * 1.25,
         );
-        this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+        this.drag = {
+          x: e.clientX,
+          y: e.clientY,
+          id: e.pointerId,
+          startX: this.drag.startX,
+          startY: this.drag.startY,
+        };
       },
       { signal },
     );
-    const endDrag = () => {
+    const endDrag = (e: PointerEvent) => {
+      const drag = this.drag;
       this.drag = null;
+      if (e.type !== "pointerup") return;
+      if (!this.active || this.focusedComputer || this.fight) return;
+      if (this.locked && this.computerScreens?.nearest) {
+        this.useComputer(false);
+        return;
+      }
+      if (!drag || drag.id !== e.pointerId) return;
+      const moved = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+      if (moved <= 14 && this.computerScreens?.nearest) this.useComputer(false);
     };
     this.renderer!.canvas.addEventListener("pointerup", endDrag, { signal });
     this.renderer!.canvas.addEventListener("pointercancel", endDrag, {

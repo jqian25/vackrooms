@@ -11,7 +11,7 @@ interface CrtScreen {
   root: HTMLElement;
   picture: HTMLElement;
   glass: HTMLElement;
-  iframe: HTMLIFrameElement;
+  iframe?: HTMLIFrameElement;
   requestId: string;
   adapterReady: boolean;
   disconnect: () => void;
@@ -171,7 +171,7 @@ export class ComputerCrt {
   }
 
   private sendCurvature(screen: CrtScreen) {
-    if (!this.curvature || !screen.adapterReady || this.disposed) return;
+    if (!screen.iframe || !this.curvature || !screen.adapterReady || this.disposed) return;
     // The vgpu embed adapter explicitly opts in; other sites keep shaded glass.
     screen.iframe.contentWindow?.postMessage(
       {
@@ -189,7 +189,7 @@ export class ComputerCrt {
     root: HTMLElement,
     picture: HTMLElement,
     glass: HTMLElement,
-    iframe: HTMLIFrameElement,
+    iframe?: HTMLIFrameElement,
   ) {
     const screen: CrtScreen = {
       root,
@@ -208,6 +208,7 @@ export class ComputerCrt {
     };
     const message = (event: MessageEvent) => {
       if (
+        !iframe ||
         event.origin !== "https://vgpu.sh" ||
         event.source !== iframe.contentWindow
       )
@@ -224,10 +225,10 @@ export class ComputerCrt {
       )
         root.dataset.crtContent = "curved";
     };
-    iframe.addEventListener("load", load);
-    window.addEventListener("message", message);
+    iframe?.addEventListener("load", load);
+    if (iframe) window.addEventListener("message", message);
     screen.disconnect = () => {
-      iframe.removeEventListener("load", load);
+      iframe?.removeEventListener("load", load);
       window.removeEventListener("message", message);
       picture.style.removeProperty("filter");
       glass.style.removeProperty("backdrop-filter");

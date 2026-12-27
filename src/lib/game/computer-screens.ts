@@ -4,22 +4,19 @@ import {
   CSS3DRenderer,
 } from "three/addons/renderers/CSS3DRenderer.js";
 import {
-  browserAddress,
   canUseComputer,
   MAX_LIVE_SCREENS,
   type ComputerStation,
 } from "./computers";
 import type { Section } from "./world";
 import { ComputerCrt } from "./computer-crt";
-import { attachComputerNavigation } from "./computer-navigation";
+import { mountCrtGame } from "./crt-game";
 import { ComputerPower } from "./computer-power";
 import { ScreenVisibility } from "./screen-visibility";
 
 interface LiveScreen {
   station: ComputerStation;
   object: CSS3DObject;
-  iframe: HTMLIFrameElement;
-  address: HTMLInputElement;
   power: ComputerPower;
   dispose: () => void;
 }
@@ -42,9 +39,10 @@ export class ComputerScreens {
     container: HTMLElement,
     private exit: () => void,
     private onPower: (powered: boolean) => void,
+    private open: () => void,
   ) {
     this.dialog.className = "computer-layer";
-    this.dialog.setAttribute("aria-label", "Computer browser");
+    this.dialog.setAttribute("aria-label", "Computer game");
     this.renderer.domElement.className = "computer-perspective";
     // Focus/scrollIntoView in the iframe must not scroll the 3D projection plane.
     this.renderer.domElement.style.overflow = "clip";
@@ -107,116 +105,33 @@ export class ComputerScreens {
     element.dataset.station = station.id;
     const title = document.createElement("div");
     title.className = "crt-title";
-    title.textContent =
-      station.kind === "computerCart"
-        ? "Internet Explorer"
-        : "Netscape Navigator";
+    title.textContent = "信号点";
     const close = document.createElement("button");
     close.textContent = "×";
     close.setAttribute("aria-label", "Leave computer");
     close.addEventListener("click", this.exit);
     title.append(close);
-    const toolbar = document.createElement("div");
-    toolbar.className = "crt-toolbar";
-    const address = document.createElement("input");
-    address.setAttribute("aria-label", "Website address");
-    address.spellcheck = false;
-    address.autocomplete = "off";
-    address.value = station.homeUrl;
-    const iframe = document.createElement("iframe");
-    iframe.title = "Website on the CRT monitor";
-    iframe.referrerPolicy = "no-referrer";
-    iframe.setAttribute(
-      "sandbox",
-      "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox",
-    );
-    // Popups may open separately; the embedded page cannot replace the game.
-    const status = document.createElement("div");
-    status.className = "crt-status";
-    status.textContent = "Connecting…";
-    let requested = station.homeUrl;
-    let loadTimer: ReturnType<typeof setTimeout> | undefined;
-    const navigate = (value: string) => {
-      const url = browserAddress(value);
-      if (!url || new URL(url).origin === location.origin) {
-        status.textContent = "Enter an HTTPS website address.";
-        return;
-      }
-      requested = url;
-      address.value = url;
-      status.textContent = "Connecting…";
-      navigation.setAddress(url);
-      iframe.src = url;
-      clearTimeout(loadTimer);
-      loadTimer = setTimeout(() => {
-        status.textContent = "Page not appearing? Try Reload or Open in tab.";
-      }, 15000);
-    };
-    const button = (label: string, action?: () => void) => {
-      const control = document.createElement("button");
-      control.type = "button";
-      control.textContent = label;
-      if (action) control.addEventListener("click", action);
-      toolbar.append(control);
-      return control;
-    };
-    const back = button("← Back");
-    const forward = button("Forward →");
-    const navigation = attachComputerNavigation(
-      iframe,
-      back,
-      forward,
-      (url) => {
-        requested = url;
-        address.value = url;
-      },
-    );
-    button("⌂ Home", () => navigate(station.homeUrl));
-    button("↻ Reload", () => {
-      // Reassigning src also recovers from sites which refuse to be framed.
-      navigate(requested);
-    });
-    button("Open in tab ↗", () =>
-      window.open(requested, "_blank", "noopener,noreferrer"),
-    );
-    toolbar.lastElementChild!.setAttribute(
-      "title",
-      "Open the current or last entered address in a tab if this site blocks embedding",
-    );
-    const note = document.createElement("span");
-    note.textContent = "WORLD WIDE WEB";
-    toolbar.append(note);
-    const form = document.createElement("form");
-    form.className = "crt-address";
-    const label = document.createElement("label");
-    label.textContent = "Location:";
-    label.append(address);
-    const go = document.createElement("button");
-    go.type = "submit";
-    go.textContent = "Go";
-    form.append(label, go);
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      navigate(address.value);
-    });
-    iframe.addEventListener("load", () => {
-      clearTimeout(loadTimer);
-      status.textContent = "Done";
-    });
     const glass = document.createElement("div");
     glass.className = "crt-glass";
     glass.setAttribute("aria-hidden", "true");
     const picture = document.createElement("div");
     picture.className = "crt-picture";
-    picture.append(title, toolbar, form, iframe, status);
+    picture.append(title);
+    const stopGame = mountCrtGame(picture);
     element.append(picture, glass);
-    const detachCrt = this.crt.attach(element, picture, glass, iframe);
+    const detachCrt = this.crt.attach(element, picture, glass);
     const object = new CSS3DObject(element);
     object.position.copy(station.position);
     object.quaternion.copy(station.quaternion);
     object.scale.setScalar(station.width / 1000);
     element.inert = true;
     element.style.pointerEvents = "none";
+    element.addEventListener("pointerdown", (event) => {
+      if (this.active || this.nearest?.id !== station.id) return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.open();
+    });
     this.scene.add(object);
     const power = new ComputerPower(
       station,
@@ -230,18 +145,13 @@ export class ComputerScreens {
     );
     power.setActive(this.active?.id === station.id);
     this.scene.add(power.object);
-    navigate(station.homeUrl);
     return {
       station,
       object,
-      iframe,
-      address,
       power,
       dispose: () => {
+        stopGame();
         detachCrt();
-        navigation.dispose();
-        clearTimeout(loadTimer);
-        iframe.src = "about:blank";
         object.removeFromParent();
         power.dispose();
       },
@@ -319,6 +229,11 @@ export class ComputerScreens {
         (!this.active || screen.station.id === this.active.id);
       screen.power.object.visible = screen.object.visible;
       this.visible ||= screen.object.visible;
+      if (!this.active) {
+        const usable = this.nearest?.id === screen.station.id && this.isPowered(screen.station);
+        screen.object.element.inert = !usable;
+        screen.object.element.style.pointerEvents = usable ? "auto" : "none";
+      }
     }
   }
 

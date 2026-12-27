@@ -716,6 +716,8 @@ button:disabled {
   bottom: calc(var(--hud-unit) * 5);
   left: 50%;
   transform: translateX(-50%);
+}
+.is-browsing .computer-exit {
   pointer-events: auto;
   font-family: var(--font-mono), monospace;
   font-size: calc(var(--hud-unit) * 1.5);
@@ -723,6 +725,11 @@ button:disabled {
   white-space: nowrap;
   text-shadow: var(--osd-shadow);
   padding: 0.75em 1em;
+}
+@media (max-width: 520px) {
+  .is-browsing .computer-exit {
+    bottom: calc(var(--hud-unit) * 10 + env(safe-area-inset-bottom, 0px));
+  }
 }
 .computer-hint {
   pointer-events: auto;
@@ -871,6 +878,52 @@ button:disabled {
   flex-direction: column;
   flex: 1;
   min-height: 0;
+}
+.crt-game {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: #10210f;
+  color: #e7ffc4;
+  font-family: var(--font-mono), monospace;
+}
+.crt-game-bar {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 52px;
+  padding: 8px 16px;
+  font-size: 28px;
+  pointer-events: none;
+  text-shadow: 0 1px 0 #041004;
+}
+.crt-game canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: pointer;
+}
+.crt-game button {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  min-width: 220px;
+  min-height: 64px;
+  font-size: 32px;
+  font-weight: 700;
 }
 
 /* This control sits on the modeled lower bezel, outside the screen clipping. */

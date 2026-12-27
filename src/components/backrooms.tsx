@@ -479,7 +479,8 @@ export default function Backrooms() {
               className="portal-hint computer-hint"
               onClick={() => engine.current?.useComputer()}
             >
-              <kbd>{stats.gamepad ? "A/×" : "E"}</kbd> · USE COMPUTER
+              <kbd className="desktop-hint">{stats.gamepad ? "A/×" : "E"}</kbd>
+              <span>点屏幕玩小游戏</span>
             </button>
           )}
           {stats.nearPortal && !stats.nearComputer && (
@@ -686,7 +687,7 @@ export default function Backrooms() {
           </div>
           <div>
             <dt>{stats.gamepad ? "A / ×" : "E"}</dt>
-            <dd>USE A NEARBY COMPUTER</dd>
+            <dd>点电脑屏幕玩小游戏</dd>
           </div>
           <div>
             <dt>{stats.gamepad ? "HOLD A / ×" : "HOLD E"}</dt>
