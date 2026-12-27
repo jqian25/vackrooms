@@ -1250,7 +1250,7 @@ export class BackroomsEngine {
     }
     if (this.encounters.stalkers.some((stalker) => stalker.holding) && !this.stillWarned) {
       this.stillWarned = true;
-      this.callbacks.message("别动。再站十几秒，它会走远。你要是在动，它就会追过来。");
+      this.callbacks.message("别动。再站 3 秒，它会走远。你要是在动，它就会追过来。");
     }
     if (this.encounters.stalkers.some((stalker) => stalker.consumeDeparture())) {
       this.stillWarned = false;

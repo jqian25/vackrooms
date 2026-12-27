@@ -29,7 +29,7 @@ export interface StalkerInput {
 }
 const STEP = 1 / 30;
 const STILL_SPEED = 0.25;
-export const STILL_LEAVE = 12;
+export const STILL_LEAVE = 3;
 
 /** Seeded opportunities use active game time, never timers or audio randomness. */
 export class EncounterSchedule {

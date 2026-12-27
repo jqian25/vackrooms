@@ -217,11 +217,10 @@ test("contact grabs, holds still through the squeeze, and emits death exactly on
     let deaths = 0;
     for (let i = 0; i < fps * 3; i++) deaths += Number(stalker.update(1 / fps, input, () => assert.fail("footfall while held")));
     assert.equal(deaths, 0, "contact does not instantly kill");
-    for (let i = 0; i < fps * 2; i++) deaths += Number(stalker.update(1 / fps, input, () => assert.fail("footfall while dead")));
-    assert.equal(deaths, 1);
-    assert.equal(stalker.phase, "dead");
+    for (let i = 0; i < fps * 2; i++) deaths += Number(stalker.update(1 / fps, input, () => assert.fail("footfall while held")));
+    assert.equal(deaths, 0, "a grab waits for the fight instead of killing on its own");
+    assert.equal(stalker.phase, "grabbing");
     assert.deepEqual(stalker.position, contact);
-    assert.equal(stalker.attackTime, CRUSH_DURATION);
     stalker.reset();
     assert.equal(stalker.attacking, false);
     assert.equal(stalker.attackTime, 0);
@@ -522,8 +521,8 @@ test("either creature can hold you, with one death and shared protection after e
       }
       let deaths = 0;
       for (let i = 0; i < fps * 8; i++) deaths += Number(encounters.update(1 / fps, input, () => {}));
-      assert.equal(deaths, 1);
-      assert.equal(encounters.attacker?.phase, "dead");
+      assert.equal(deaths, 0, "a held grab does not kill until the fight ends");
+      assert.equal(encounters.attacker?.phase, "grabbing");
       encounters.reset();
       assert.equal(encounters.present, false);
       assert.equal(encounters.attackTime, 0);
